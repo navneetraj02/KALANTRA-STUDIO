@@ -1,8 +1,7 @@
 asset:        favicon.png
-title:        FilmCraft web app icon (favicon and loading image), 128 px
-author:       Brandon Thomas (FilmCraft owner), for the FilmCraft project
-source:       original work (drawn by the owner in ArtCraft, then vectorised)
-license:      MIT OR Apache-2.0
-license-file: assets/app-icon/LICENSE.txt
-added:        2026-10-02 by Claude (agent) for Brandon Thomas
-notes:        Rendered from assets/app-icon/filmcraft.svg with resvg by packaging/icons.sh. Replaces the earlier hand-drawn favicon.svg.
+title:        Kalantra web app icon (favicon), 256 px
+author:       Kalantra Studio operator (user-supplied)
+source:       user upload (media_1797592382328_f2cbd6f1.png), cropped to central emblem only
+license:      LicenseRef-Kalantra-Studio-Logo
+added:        2026-12-18
+notes:        Used as the browser favicon in apps/filmcraft-web/web/index.html and the Kalantra logo in README.md.
