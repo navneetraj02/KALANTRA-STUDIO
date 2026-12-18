@@ -1,0 +1,7 @@
+asset:        splash.jpg
+title:        Kalantra Studio launch splash artwork
+author:       Kalantra Studio operator (user-supplied)
+source:       user upload (media_1797536165010_db40642f.jpg)
+license:      LicenseRef-Kalantra-Studio-Splash
+added:        2026-12-18
+notes:        Displayed compactly during Kalantra web startup in apps/filmcraft-web/web/index.html.

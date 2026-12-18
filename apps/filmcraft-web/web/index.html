@@ -1,0 +1,1009 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Kalantra Studio — Browser Video Editor, Color Grading, VFX & AI</title>
+  <meta name="description" content="Kalantra Studio is a fast browser-based professional video editor with timeline cutting, color grading, audio mixing, VFX, captions, and Tantra AI co-director.">
+  <meta name="keywords" content="Kalantra Studio, FilmCraft, browser video editor, online video editor, WebGPU video editor, color grading, VFX, Tantra AI, WebAssembly">
+  <meta name="robots" content="index, follow">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Kalantra Studio — Browser Video Editor & AI Post-Production">
+  <meta property="og:description" content="Edit video, grade color, mix audio, craft VFX, and direct edits with Tantra AI directly in your browser.">
+  <meta property="og:image" content="splash.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Kalantra Studio — Browser Video Editor">
+  <meta name="twitter:description" content="Professional timeline editing, color grading, VFX, and Tantra AI directly in your browser.">
+  <meta name="twitter:image" content="splash.jpg">
+  <link rel="icon" href="favicon.png" type="image/png">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0c0e12; }
+    canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #loading {
+      position: absolute; inset: 0; display: flex; flex-direction: column; gap: 12px;
+      align-items: center; justify-content: center; background: #0c0e12; color: #c9c9cc;
+      font: 13px/1.4 system-ui, sans-serif; pointer-events: none; z-index: 5;
+    }
+    #loading .splash-frame {
+      width: min(520px, 80vw); aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden;
+      border: 1px solid rgba(224, 169, 72, 0.42);
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.85);
+      background: #0c0e12;
+    }
+    #loading .splash-frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    #loading .bar-track {
+      width: min(320px, 60vw); height: 3px; border-radius: 99px; background: rgba(255,255,255,0.08);
+      overflow: hidden;
+    }
+    #loading .bar-fill {
+      width: 38%; height: 100%; border-radius: 99px;
+      background: linear-gradient(90deg, #2e7d9b, #e0a948, #f5be58);
+      animation: kalantraSlide 1.3s ease-in-out infinite;
+    }
+    @keyframes kalantraSlide {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(280%); }
+    }
+    #loading .err { color: #ff8a7a; white-space: pre-wrap; max-width: 70ch; pointer-events: auto; padding: 0 16px; }
+    #fatal {
+      position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+      background: rgba(12, 14, 18, 0.9); color: #e6e6e8; font: 14px/1.45 system-ui, sans-serif; z-index: 10;
+    }
+    #fatal.on { display: flex; }
+    #fatal .box { max-width: min(78ch, calc(100vw - 32px)); padding: 20px 24px; background: #171b24; border: 1px solid #2a303c; border-radius: 10px; }
+    #fatal h1 { margin: 0 0 8px; font-size: 17px; color: #ff8a7a; }
+    #fatal pre { max-height: 40vh; overflow: auto; white-space: pre-wrap; font-size: 12px; color: #c9c9cc; }
+    #fatal button { font: inherit; padding: 6px 14px; border: 0; border-radius: 6px; background: #e0a948; color: #0c0e12; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <canvas id="filmcraft_canvas"></canvas>
+  <div id="loading">
+    <div class="splash-frame"><img src="splash.jpg" alt="Kalantra Studio"></div>
+    <div class="bar-track"><div class="bar-fill"></div></div>
+    <div id="status"></div>
+  </div>
+  <div id="fatal" role="alertdialog" aria-labelledby="fatal-title">
+    <div class="box">
+      <h1 id="fatal-title">Kalantra stopped working</h1>
+      <div>Unsaved changes are kept in the browser every few seconds and come back when you reload.</div>
+      <pre id="fatal-msg"></pre>
+      <button id="fatal-reload" type="button">Reload</button>
+    </div>
+  </div>
+  <script>
+    window.filmcraftLoad = {};
+    let lastPanic = null;
+    const consoleError = console.error.bind(console);
+    console.error = (...a) => {
+      const m = a.map(String).join(" ");
+      if (/panicked at|memory allocation of/.test(m)) lastPanic = m;
+      consoleError(...a);
+    };
+    window.filmcraftFatal = (what) => {
+      if (window.filmcraftLoad.fatal) return;
+      const msg = lastPanic || String(what && (what.stack || what.message) || what);
+      window.filmcraftLoad.fatal = msg;
+      const el = document.getElementById("fatal");
+      document.getElementById("fatal-msg").textContent = msg.split("\n\nStack:")[0];
+      el.classList.add("on");
+    };
+    document.getElementById("fatal-reload").onclick = () => location.reload();
+    const isFatal = (e) => e instanceof WebAssembly.RuntimeError || /panicked at|unreachable|memory access out of bounds/.test(String(e && e.message || e));
+    addEventListener("error", (ev) => { if (window.filmcraftLoad.readyMs && isFatal(ev.error || ev.message)) window.filmcraftFatal(ev.error || ev.message); });
+    addEventListener("unhandledrejection", (ev) => { if (window.filmcraftLoad.readyMs && isFatal(ev.reason)) window.filmcraftFatal(ev.reason); });
+
+    // Tantra JARVIS Voice + Gemini & OpenAI Real-Time Studio Intelligence Bridge
+    (() => {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      let rec = null;
+      let mediaRecorder = null;
+      let audioChunks = [];
+      let callMode = false;
+      let openaiEnvKey = false;
+      let geminiEnvKey = false;
+      let activeAudio = null;
+      const chatHistory = [];
+      const KEY_STORE = "kalantra_openai_api_key";
+      const GEMINI_KEY_STORE = "kalantra_gemini_api_key";
+
+      fetch("/api/ai-status").then(r => r.json()).then(d => {
+        openaiEnvKey = !!(d && d.openaiConfigured);
+        geminiEnvKey = !!(d && d.geminiConfigured);
+      }).catch(() => {});
+
+      function getKey() {
+        try { return (localStorage.getItem(KEY_STORE) || "").trim(); } catch { return ""; }
+      }
+      function getGeminiKey() {
+        try { return (localStorage.getItem(GEMINI_KEY_STORE) || "").trim(); } catch { return ""; }
+      }
+      function hasOpenAI() { return !!getKey() || openaiEnvKey; }
+      function hasGemini() { return !!getGeminiKey() || geminiEnvKey; }
+      function setGenStatus(msg) {
+        try { localStorage.setItem("kalantra_gen_status", String(msg || "")); } catch {}
+      }
+      function authHeaders(extra = {}) {
+        const k = getKey();
+        return k ? { ...extra, "Authorization": "Bearer " + k } : { ...extra };
+      }
+      async function apiFetch(subpath, bodyObj, isFormData = false) {
+        const k = getKey();
+        if (!k && !openaiEnvKey) return null;
+        const headers = authHeaders(isFormData ? {} : { "Content-Type": "application/json" });
+        const init = {
+          method: "POST",
+          headers,
+          body: isFormData ? bodyObj : JSON.stringify(bodyObj)
+        };
+        try {
+          const resp = await fetch("/api/openai" + subpath, init);
+          if (resp && resp.status !== 404 && resp.status !== 405) return resp;
+        } catch {}
+        if (!k) return null;
+        return fetch("https://api.openai.com" + subpath, init);
+      }
+
+      async function geminiFetch(method, subpathAndQuery, bodyObj = null) {
+        const gk = getGeminiKey();
+        if (!gk && !geminiEnvKey) return null;
+        const headers = gk ? { "x-goog-api-key": gk } : {};
+        if (method === "POST") headers["Content-Type"] = "application/json";
+        const init = {
+          method,
+          headers,
+          body: method === "POST" && bodyObj != null ? JSON.stringify(bodyObj) : undefined
+        };
+        try {
+          const resp = await fetch("/api/gemini" + subpathAndQuery, init);
+          if (resp && resp.status !== 404 && resp.status !== 405) return resp;
+        } catch {}
+        if (!gk) return null;
+        return fetch("https://generativelanguage.googleapis.com" + subpathAndQuery, init);
+      }
+
+      function b64ToBytes(b64) {
+        const binStr = atob(b64);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+        return bytes;
+      }
+
+      function pcm16ToWavBlob(pcmBytes, sampleRate = 24000, channels = 1) {
+        const dataLen = pcmBytes.byteLength;
+        const buf = new ArrayBuffer(44 + dataLen);
+        const v = new DataView(buf);
+        const writeStr = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+        writeStr(0, "RIFF");
+        v.setUint32(4, 36 + dataLen, true);
+        writeStr(8, "WAVE");
+        writeStr(12, "fmt ");
+        v.setUint32(16, 16, true);
+        v.setUint16(20, 1, true);
+        v.setUint16(22, channels, true);
+        v.setUint32(24, sampleRate, true);
+        v.setUint32(28, sampleRate * channels * 2, true);
+        v.setUint16(32, channels * 2, true);
+        v.setUint16(34, 16, true);
+        writeStr(36, "data");
+        v.setUint32(40, dataLen, true);
+        new Uint8Array(buf, 44).set(pcmBytes);
+        return new Blob([buf], { type: "audio/wav" });
+      }
+
+      function audioBufferToWavBlob(audioBuffer) {
+        const numCh = Math.min(2, audioBuffer.numberOfChannels);
+        const len = audioBuffer.length;
+        const sr = audioBuffer.sampleRate;
+        const pcm = new Int16Array(len * numCh);
+        for (let i = 0; i < len; i++) {
+          for (let c = 0; c < numCh; c++) {
+            const s = Math.max(-1, Math.min(1, audioBuffer.getChannelData(c)[i]));
+            pcm[i * numCh + c] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+          }
+        }
+        return pcm16ToWavBlob(new Uint8Array(pcm.buffer), sr, numCh);
+      }
+
+      async function importFileAndPlace(file, track = "V1", insert = true) {
+        if (!file || !window.filmcraft?.importFiles) return { itemId: null, error: "Import bridge unavailable" };
+        const imported = await window.filmcraft.importFiles([file]);
+        const itemId = Array.isArray(imported) ? imported[0] : (imported?.items?.[0] ?? null);
+        if (itemId != null && insert) {
+          try {
+            await window.filmcraft.execute("kalantra.timeline.addMedia", { item: itemId, track });
+          } catch (e) {
+            try { await window.filmcraft.execute("timeline.place", { item: itemId, track }); } catch {}
+          }
+        }
+        return { itemId, error: null };
+      }
+
+      // Natural human neural TTS via OpenAI tts-1-hd (voice: nova), smooth non-robotic OS fallback
+      async function speak(text) {
+        if (!text) return;
+        try {
+          if (activeAudio) { activeAudio.pause(); activeAudio = null; }
+          if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+          const resp = await apiFetch("/v1/audio/speech", {
+            model: "tts-1-hd",
+            voice: "nova",
+            input: text.slice(0, 420),
+            response_format: "mp3",
+            speed: 1.03
+          });
+          if (resp && resp.ok) {
+            const blob = await resp.blob();
+            const objUrl = URL.createObjectURL(blob);
+            activeAudio = new Audio(objUrl);
+            activeAudio.onended = () => URL.revokeObjectURL(objUrl);
+            await activeAudio.play().catch(() => {});
+            return;
+          }
+        } catch {}
+        // Curated smooth OS neural/enhanced voice fallback
+        try {
+          if (!("speechSynthesis" in window)) return;
+          const u = new SpeechSynthesisUtterance(text);
+          const pickVoice = () => {
+            const voices = window.speechSynthesis.getVoices() || [];
+            const preferred = voices.find(v => /Ava \(Enhanced\)|Samantha \(Enhanced\)|Google US English|Natural|Aria|Jenny|Daniel/i.test(v.name) && /en/i.test(v.lang))
+              || voices.find(v => /Samantha|Alex|Karen|Serena/i.test(v.name) && /en/i.test(v.lang))
+              || voices.find(v => /en/i.test(v.lang));
+            if (preferred) u.voice = preferred;
+            u.rate = 1.0;
+            u.pitch = 1.03;
+            window.speechSynthesis.speak(u);
+          };
+          if ((window.speechSynthesis.getVoices() || []).length === 0) {
+            window.speechSynthesis.onvoiceschanged = () => { window.speechSynthesis.onvoiceschanged = null; pickVoice(); };
+          } else {
+            pickVoice();
+          }
+        } catch {}
+      }
+
+      async function tryGeminiImageBytes(promptText, aspect = "16:9") {
+        if (!hasGemini()) return { error: "Gemini API key not set" };
+        let lastErr = null;
+        // 1. Gemini 2.5 Flash Image native image generation
+        try {
+          const resp = await geminiFetch("POST", "/v1beta/models/gemini-2.5-flash-image:generateContent", {
+            contents: [{ parts: [{ text: promptText }] }],
+            generationConfig: { responseModalities: ["IMAGE", "TEXT"] }
+          });
+          if (resp) {
+            const json = await resp.json().catch(() => ({}));
+            if (resp.ok) {
+              const parts = json?.candidates?.[0]?.content?.parts || [];
+              const imgPart = parts.find(p => p.inlineData?.data);
+              if (imgPart) {
+                return {
+                  bytes: b64ToBytes(imgPart.inlineData.data),
+                  mime: imgPart.inlineData.mimeType || "image/png",
+                  source: "Gemini 2.5 Flash Image"
+                };
+              }
+            } else {
+              lastErr = json?.error?.message || ("Gemini Image HTTP " + resp.status);
+            }
+          }
+        } catch (e) { lastErr = String(e); }
+
+        // 2. Imagen 3 predict fallback
+        try {
+          const ar = (aspect === "9:16" || aspect === "1:1" || aspect === "16:9") ? aspect : "16:9";
+          const resp = await geminiFetch("POST", "/v1beta/models/imagen-3.0-generate-002:predict", {
+            instances: [{ prompt: promptText }],
+            parameters: { sampleCount: 1, aspectRatio: ar }
+          });
+          if (resp) {
+            const json = await resp.json().catch(() => ({}));
+            const b64 = json?.predictions?.[0]?.bytesBase64Encoded;
+            if (resp.ok && b64) {
+              return {
+                bytes: b64ToBytes(b64),
+                mime: json.predictions[0].mimeType || "image/png",
+                source: "Google Imagen 3"
+              };
+            } else if (json?.error?.message) {
+              lastErr = json.error.message;
+            }
+          }
+        } catch (e) { lastErr = String(e); }
+        return { error: lastErr || "Gemini image generation failed" };
+      }
+
+      async function generateProceduralCanvasFile(promptText, aspect = "16:9") {
+        const w = aspect === "9:16" ? 720 : aspect === "1:1" ? 1024 : 1280;
+        const h = aspect === "9:16" ? 1280 : aspect === "1:1" ? 1024 : 720;
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        const grad = ctx.createLinearGradient(0, 0, w, h);
+        grad.addColorStop(0, "#0b132b");
+        grad.addColorStop(0.5, "#1c2541");
+        grad.addColorStop(1, "#c99738");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = "rgba(8,10,16,0.52)";
+        ctx.fillRect(36, h - 130, w - 72, 94);
+        ctx.fillStyle = "#f2cf7e";
+        ctx.font = "bold 30px system-ui, sans-serif";
+        ctx.fillText("KALANTRA STUDIO", 62, h - 84);
+        ctx.fillStyle = "#e6e8f0";
+        ctx.font = "20px system-ui, sans-serif";
+        ctx.fillText(String(promptText || "Visual Plate").slice(0, 64), 62, h - 50);
+        const blob = await new Promise(res => canvas.toBlob(res, "image/png"));
+        return blob ? new File([blob], "kalantra_plate_" + Date.now() + ".png", { type: "image/png" }) : null;
+      }
+
+      async function generateRealImageAndImport(promptText, aspect = "16:9", insert = true) {
+        setGenStatus("Generating image for timeline…");
+        let file = null;
+        let source = "Gemini";
+        let apiErr = null;
+        const gem = await tryGeminiImageBytes(promptText, aspect);
+        if (gem.bytes) {
+          const ext = gem.mime.includes("jpeg") ? "jpg" : "png";
+          file = new File([gem.bytes], "kalantra_gemini_" + Date.now() + "." + ext, { type: gem.mime });
+          source = gem.source;
+        } else {
+          apiErr = gem.error;
+          if (hasOpenAI()) {
+            try {
+              const resp = await apiFetch("/v1/images/generations", {
+                model: "dall-e-3",
+                prompt: promptText,
+                n: 1,
+                size: aspect === "9:16" ? "1024x1792" : "1024x1024",
+                response_format: "b64_json"
+              });
+              if (resp && resp.ok) {
+                const json = await resp.json();
+                const b64 = json?.data?.[0]?.b64_json;
+                if (b64) {
+                  file = new File([b64ToBytes(b64)], "kalantra_dalle_" + Date.now() + ".png", { type: "image/png" });
+                  source = "OpenAI DALL-E 3";
+                  apiErr = null;
+                }
+              }
+            } catch {}
+          }
+        }
+        if (!file) {
+          file = await generateProceduralCanvasFile(promptText, aspect);
+          source = apiErr ? ("Local fallback (" + apiErr + ")") : "Kalantra Studio Canvas";
+        }
+        const res = await importFileAndPlace(file, "V1", insert);
+        setGenStatus(res.itemId != null ? ("Image imported [" + source + "] #" + res.itemId) : ("Image error: " + (apiErr || "import failed")));
+        return { itemId: res.itemId, source, apiError: apiErr };
+      }
+
+      async function renderMotionWebmFromImageOrCanvas(promptText, imageBytes, imageMime, aspect = "16:9", durationSec = 5) {
+        const w = aspect === "9:16" ? 540 : aspect === "1:1" ? 720 : 960;
+        const h = aspect === "9:16" ? 960 : aspect === "1:1" ? 720 : 540;
+        const dur = Math.max(2, Math.min(12, Number(durationSec) || 5));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+
+        let bmp = null;
+        if (imageBytes) {
+          try {
+            const imgBlob = new Blob([imageBytes], { type: imageMime || "image/png" });
+            bmp = await createImageBitmap(imgBlob);
+          } catch {}
+        }
+
+        const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+          ? "video/webm;codecs=vp9"
+          : (MediaRecorder.isTypeSupported("video/webm") ? "video/webm" : "");
+        if (!mime || !canvas.captureStream) return null;
+
+        const stream = canvas.captureStream(24);
+        const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 2_500_000 });
+        const chunks = [];
+        recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+        const donePromise = new Promise(resolve => {
+          recorder.onstop = () => resolve(new Blob(chunks, { type: "video/webm" }));
+        });
+        recorder.start(200);
+
+        const t0 = performance.now();
+        await new Promise(resolve => {
+          function drawFrame() {
+            const elapsed = (performance.now() - t0) / 1000;
+            const p = Math.min(1, elapsed / dur);
+            ctx.fillStyle = "#080b12";
+            ctx.fillRect(0, 0, w, h);
+            if (bmp) {
+              const zoom = 1.0 + 0.14 * p;
+              const sw = w * zoom;
+              const sh = h * zoom;
+              const dx = -(sw - w) * (0.2 + 0.6 * p);
+              const dy = -(sh - h) * 0.5;
+              ctx.drawImage(bmp, dx, dy, sw, sh);
+            } else {
+              const grad = ctx.createLinearGradient(0, 0, w, h);
+              grad.addColorStop(0, `hsl(${Math.round(215 + 35 * Math.sin(p * Math.PI))}, 62%, 14%)`);
+              grad.addColorStop(0.55, "#1d3557");
+              grad.addColorStop(1, `hsl(${Math.round(38 + 15 * p)}, 76%, 48%)`);
+              ctx.fillStyle = grad;
+              ctx.fillRect(0, 0, w, h);
+              for (let k = 0; k < 18; k++) {
+                const px = ((k * 97 + elapsed * 70) % (w + 80)) - 40;
+                const py = ((k * 61 + Math.sin(elapsed + k) * 40) % h);
+                ctx.fillStyle = "rgba(255,220,145,0.22)";
+                ctx.beginPath();
+                ctx.arc(px, py, 3 + (k % 5) * 2, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+            ctx.fillStyle = "rgba(0,0,0,0.42)";
+            ctx.fillRect(20, h - 54, w - 40, 34);
+            ctx.fillStyle = "#f2cf7e";
+            ctx.font = "bold 16px system-ui, sans-serif";
+            ctx.fillText(String(promptText || "Kalantra AI Video").slice(0, 52), 34, h - 32);
+            if (elapsed < dur) {
+              requestAnimationFrame(drawFrame);
+            } else {
+              if (bmp) bmp.close();
+              recorder.stop();
+              resolve();
+            }
+          }
+          requestAnimationFrame(drawFrame);
+        });
+
+        const blob = await donePromise;
+        return new File([blob], "kalantra_video_" + Date.now() + ".webm", { type: "video/webm" });
+      }
+
+      async function generateRealVideoAndImport(promptText, aspect = "16:9", durationSec = 5, insert = true) {
+        setGenStatus("Generating AI video via Gemini Veo / Imagen Motion…");
+        let veoErr = null;
+        if (hasGemini()) {
+          // 1. Try Veo 2 long-running video generation
+          try {
+            const ar = (aspect === "9:16" || aspect === "16:9") ? aspect : "16:9";
+            const startResp = await geminiFetch("POST", "/v1beta/models/veo-2.0-generate-001:predictLongRunning", {
+              instances: [{ prompt: promptText }],
+              parameters: { aspectRatio: ar, personGeneration: "allow_adult" }
+            });
+            if (startResp) {
+              const opJson = await startResp.json().catch(() => ({}));
+              if (startResp.ok && opJson?.name) {
+                const opPath = "/v1beta/" + String(opJson.name).replace(/^\/+/, "");
+                for (let attempt = 0; attempt < 22; attempt++) {
+                  await new Promise(r => setTimeout(r, 2000));
+                  const poll = await geminiFetch("GET", opPath);
+                  if (!poll || !poll.ok) break;
+                  const state = await poll.json().catch(() => ({}));
+                  if (state.done) {
+                    const uri = state?.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri
+                      || state?.response?.generatedVideos?.[0]?.video?.uri;
+                    if (uri) {
+                      const u = new URL(uri);
+                      const dlResp = await geminiFetch("GET", u.pathname + u.search);
+                      if (dlResp && dlResp.ok) {
+                        const vBlob = await dlResp.blob();
+                        const vFile = new File([vBlob], "kalantra_veo_" + Date.now() + ".mp4", { type: "video/mp4" });
+                        const res = await importFileAndPlace(vFile, "V1", insert);
+                        setGenStatus("Veo AI Video imported #" + res.itemId);
+                        return { itemId: res.itemId, source: "Google Veo 2 MP4" };
+                      }
+                    }
+                    veoErr = state?.error?.message || "Veo completed without video URI";
+                    break;
+                  }
+                }
+              } else {
+                veoErr = opJson?.error?.message || ("Veo HTTP " + startResp.status);
+              }
+            }
+          } catch (e) { veoErr = String(e); }
+        }
+
+        // 2. Fallback: generate real Gemini still frame + encode animated WebM video so user gets a real playable video clip
+        const gem = await tryGeminiImageBytes(promptText, aspect);
+        const file = await renderMotionWebmFromImageOrCanvas(promptText, gem.bytes, gem.mime, aspect, durationSec);
+        if (!file) {
+          setGenStatus("Video generation unsupported in this browser");
+          return { itemId: null, error: veoErr || "MediaRecorder unavailable" };
+        }
+        const res = await importFileAndPlace(file, "V1", insert);
+        const source = gem.bytes
+          ? ("Gemini Image Motion WebM" + (veoErr ? " (Veo note: " + veoErr.slice(0, 80) + ")" : ""))
+          : ("Studio Motion WebM" + (veoErr ? " (" + veoErr.slice(0, 80) + ")" : gem.error ? " (" + gem.error.slice(0, 80) + ")" : ""));
+        setGenStatus("Video imported [" + source + "] #" + res.itemId);
+        return { itemId: res.itemId, source, apiError: veoErr || gem.error };
+      }
+
+      async function generateRealMusicAndImport(promptText, durationSec = 8, insert = true) {
+        setGenStatus("Composing AI music track…");
+        let spec = { bpm: 108, rootHz: 220, scale: [0, 3, 5, 7, 10, 12], progression: [0, -2, -4, 3] };
+        let source = "Studio Synth WAV";
+        if (hasGemini()) {
+          try {
+            const resp = await geminiFetch("POST", "/v1beta/models/gemini-2.5-flash:generateContent", {
+              contents: [{ parts: [{ text: "Return JSON ONLY {bpm:number(70..160), rootHz:number(110..330), scale:number[], progression:number[]} matching the musical mood of: " + promptText }] }],
+              generationConfig: { responseMimeType: "application/json", temperature: 0.4 }
+            });
+            if (resp && resp.ok) {
+              const j = await resp.json();
+              const t = j?.candidates?.[0]?.content?.parts?.[0]?.text;
+              if (t) {
+                const parsed = JSON.parse(t);
+                if (parsed.bpm) spec.bpm = Math.max(70, Math.min(165, Number(parsed.bpm)));
+                if (parsed.rootHz) spec.rootHz = Math.max(110, Math.min(340, Number(parsed.rootHz)));
+                if (Array.isArray(parsed.scale) && parsed.scale.length >= 4) spec.scale = parsed.scale.map(Number);
+                if (Array.isArray(parsed.progression) && parsed.progression.length >= 2) spec.progression = parsed.progression.map(Number);
+                source = "Gemini 2.5 Directed WebAudio WAV";
+              }
+            }
+          } catch {}
+        }
+
+        const dur = Math.max(3, Math.min(30, Number(durationSec) || 8));
+        const sr = 44100;
+        const off = new OfflineAudioContext(2, Math.floor(sr * dur), sr);
+        const stepSec = 60 / spec.bpm / 2;
+        const steps = Math.floor(dur / stepSec);
+
+        for (let i = 0; i < steps; i++) {
+          const t = i * stepSec;
+          const chordDeg = spec.progression[Math.floor(i / 8) % spec.progression.length] || 0;
+          const semis = spec.scale[i % spec.scale.length] || 0;
+          const freq = spec.rootHz * Math.pow(2, (semis + chordDeg) / 12);
+
+          // Lead arpeggio note
+          const osc = off.createOscillator();
+          const gain = off.createGain();
+          osc.type = i % 3 === 0 ? "triangle" : "sine";
+          osc.frequency.setValueAtTime(freq * 2, t);
+          gain.gain.setValueAtTime(0.001, t);
+          gain.gain.exponentialRampToValueAtTime(0.14, t + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + stepSec * 0.92);
+          osc.connect(gain);
+          gain.connect(off.destination);
+          osc.start(t);
+          osc.stop(t + stepSec);
+
+          // Warm chord pad + bass every 8 steps
+          if (i % 8 === 0) {
+            const bassFreq = (spec.rootHz / 2) * Math.pow(2, chordDeg / 12);
+            for (const mult of [1, 1.5, 2.38]) {
+              const pad = off.createOscillator();
+              const pg = off.createGain();
+              pad.type = mult === 1 ? "sine" : "triangle";
+              pad.frequency.setValueAtTime(bassFreq * mult, t);
+              pg.gain.setValueAtTime(0.001, t);
+              pg.gain.linearRampToValueAtTime(mult === 1 ? 0.18 : 0.07, t + 0.15);
+              pg.gain.linearRampToValueAtTime(0.001, Math.min(dur, t + stepSec * 7.8));
+              pad.connect(pg);
+              pg.connect(off.destination);
+              pad.start(t);
+              pad.stop(Math.min(dur, t + stepSec * 8));
+            }
+          }
+        }
+
+        const rendered = await off.startRendering();
+        const wavBlob = audioBufferToWavBlob(rendered);
+        const file = new File([wavBlob], "kalantra_music_" + Date.now() + ".wav", { type: "audio/wav" });
+        const res = await importFileAndPlace(file, "A1", insert);
+        setGenStatus("Music imported [" + source + "] #" + res.itemId);
+        return { itemId: res.itemId, source };
+      }
+
+      async function generateRealSpeechAndImport(promptText, insert = true) {
+        setGenStatus("Synthesizing voiceover audio…");
+        let file = null;
+        let source = "Gemini TTS";
+        let apiErr = null;
+        if (hasGemini()) {
+          try {
+            const resp = await geminiFetch("POST", "/v1beta/models/gemini-2.5-flash-preview-tts:generateContent", {
+              contents: [{ parts: [{ text: promptText }] }],
+              generationConfig: {
+                responseModalities: ["AUDIO"],
+                speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Aoede" } } }
+              }
+            });
+            if (resp) {
+              const j = await resp.json().catch(() => ({}));
+              const inline = j?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+              if (resp.ok && inline?.data) {
+                const rawBytes = b64ToBytes(inline.data);
+                const mime = String(inline.mimeType || "audio/L16;rate=24000");
+                if (mime.includes("L16") || mime.includes("pcm")) {
+                  const rateMatch = /rate=(\d+)/i.exec(mime);
+                  const sr = rateMatch ? Number(rateMatch[1]) : 24000;
+                  const wav = pcm16ToWavBlob(rawBytes, sr, 1);
+                  file = new File([wav], "kalantra_voice_" + Date.now() + ".wav", { type: "audio/wav" });
+                } else {
+                  file = new File([rawBytes], "kalantra_voice_" + Date.now() + ".wav", { type: mime });
+                }
+              } else {
+                apiErr = j?.error?.message || ("Gemini TTS HTTP " + resp.status);
+              }
+            }
+          } catch (e) { apiErr = String(e); }
+        }
+        if (!file && hasOpenAI()) {
+          try {
+            const resp = await apiFetch("/v1/audio/speech", {
+              model: "tts-1-hd",
+              voice: "nova",
+              input: promptText.slice(0, 600),
+              response_format: "wav"
+            });
+            if (resp && resp.ok) {
+              const blob = await resp.blob();
+              file = new File([blob], "kalantra_tts_" + Date.now() + ".wav", { type: "audio/wav" });
+              source = "OpenAI TTS WAV";
+              apiErr = null;
+            }
+          } catch {}
+        }
+        if (!file) {
+          setGenStatus("Voiceover error: " + (apiErr || "Connect Gemini or OpenAI key"));
+          return { itemId: null, error: apiErr || "No TTS API key configured" };
+        }
+        const res = await importFileAndPlace(file, "A1", insert);
+        setGenStatus("Voiceover imported [" + source + "] #" + res.itemId);
+        return { itemId: res.itemId, source };
+      }
+
+      async function generateRealMediaAndImport(modality, op, promptText, aspect, durationSec, insert) {
+        const m = String(modality || "Image").toLowerCase();
+        if (m.includes("video")) return generateRealVideoAndImport(promptText, aspect, durationSec, insert);
+        if (m.includes("music")) return generateRealMusicAndImport(promptText, durationSec, insert);
+        if (m.includes("voice") || m.includes("speech")) return generateRealSpeechAndImport(promptText, insert);
+        return generateRealImageAndImport(promptText, aspect, insert);
+      }
+
+      function buildSystemPrompt(context) {
+        return [
+          "You are Tantra, an advanced, friendly, highly capable AI video editing assistant and co-director inside Kalantra Studio (16 pages: Home, Project, Media, Review, Edit, Effects, Color, Audio, Vfx, Motion, Script, Generative, Captions, Tantra, Export, Settings).",
+          "CRITICAL RULES:",
+          "1. When the user asks a QUESTION, wants explanation/help, or greets you: answer warmly and concisely in `reply` with `steps: []`.",
+          "2. When the user asks to DO an edit or action (add media, blank clip, trim, cut, split, delete, undo, redo, move, speed, color grade, VFX, audio mix/gain/mute, captions, generate image/video/music/voice, open a page, play/pause, export): NEVER say 'I will do that' without steps! Populate `steps` immediately so it executes RIGHT NOW, and write `reply` in PAST TENSE confirming what you just did.",
+          "3. NEVER pass a Sequence's ID inside `timeline.place` or `kalantra.timeline.addMedia` `item`! Only use clip/media IDs from `context.media`. To add blank/black media or matte, use `kalantra.timeline.addMedia` with `{\"query\":\"blank\",\"durationSeconds\":10}` (no sequence ID).",
+          "4. For undo/redo requests, use `edit.undo` or `edit.redo`.",
+          "Live project context JSON: " + JSON.stringify(context),
+          "Return strict JSON ONLY: {\"reply\":\"Natural response\",\"intent\":\"Short Title\",\"steps\":[{\"kind\":\"engine\"|\"menu\"|\"control\"|\"image_gen\"|\"video_gen\"|\"music_gen\"|\"speech_gen\",\"cmd\":\"...\",\"params\":{...}}]}.",
+          "Supported engine cmds (kind=\"engine\"):",
+          "- kalantra.ui.navigate {\"page\":\"Home|Project|Media|Review|Edit|Effects|Color|Audio|Vfx|Motion|Script|Generative|Captions|Tantra|Export|Settings\",\"tab\":\"chroma|nodes|wheels|curves|hsl|looks|screenplay|storyboard|eq|dynamics|meters\"?}",
+          "- kalantra.clip.trim {\"clip\":id?,\"edge\":\"in|out\",\"trimSeconds\":f64?,\"deltaSeconds\":f64?,\"targetDurationSeconds\":f64?,\"toPlayhead\":bool?,\"ripple\":bool?}",
+          "- kalantra.clip.move {\"clip\":id?,\"timeSeconds\":f64?,\"deltaSeconds\":f64?,\"track\":\"V1|V2|A1|new\"?,\"insert\":bool?}",
+          "- kalantra.timeline.cutRange {\"startSeconds\":f64,\"endSeconds\":f64,\"ripple\":bool?}",
+          "- kalantra.timeline.addMedia {\"item\":id?,\"query\":str?,\"durationSeconds\":f64?,\"timeSeconds\":f64?,\"track\":\"V1|V2|A1\"?,\"insert\":bool?}",
+          "- sequence.addEdit {} | sequence.addEditAllTracks {} | timeline.delete {\"clips\":[id]?,\"ripple\":bool?} | sequence.closeGap {} | edit.undo {} | edit.redo {}",
+          "- clip.speedDuration {\"clips\":[id]?,\"speed\":percent,\"reverse\":bool?,\"ripple\":bool?} | clip.enable {\"clips\":[id]?} | clip.rename {\"clip\":id?,\"name\":str}",
+          "- playhead.set {\"seconds\":f64} | playhead.start {} | playhead.end {} | markers.add {\"name\":str,\"target\":\"program\"}",
+          "- kalantra.clip.crop {\"clip\":id?,\"left\":0..45,\"top\":0..45,\"right\":0..45,\"bottom\":0..45,\"zoom\":true}",
+          "- kalantra.clip.transform {\"clip\":id?,\"scale\":f64,\"rotation\":f64,\"opacity\":0..100,\"speed\":f64}",
+          "- kalantra.color.setParams {\"clip\":id?,\"exposure\":-5..5,\"contrast\":-100..100,\"temperature\":-100..100,\"tint\":-100..100,\"saturation\":0..200,\"highlights\":-100..100,\"shadows\":-100..100,\"whites\":-100..100,\"blacks\":-100..100,\"vibrance\":-100..100,\"sharpen\":0..100,\"vignette\":-5..5,\"look\":0..8}",
+          "- kalantra.vfx.applyChromaKey {\"clip\":id?,\"color\":[r,g,b,1],\"tolerance\":0..100,\"soften\":0..100,\"choke\":0..100,\"output\":0|1|2}",
+          "- kalantra.audio.setMix {\"clip\":id?,\"eq\":bool,\"compressor\":bool,\"limiter\":bool,\"denoise\":bool,\"reverb\":bool,\"gainDb\":f64,\"unmute\":bool?}",
+          "- effects.apply {\"clips\":[id]?,\"effect\":\"cross_dissolve|dip_to_black|dip_to_white|wipe|push|gaussian_blur|edge_glow|rgb_split|film_grain|lens_flare|mirror|twirl|wave_warp|sharpen|black_white|ultra_key|lumetri|crop|warp_stabilizer|horizontal_flip|vertical_flip\"}",
+          "- sequence.applyVideoTransition {\"clip\":id?,\"effect\":\"cross_dissolve|dip_to_black|dip_to_white|wipe|push\",\"edge\":\"in|out\",\"frames\":i64?}",
+          "- graphics.newShape {\"shape\":\"rectangle|ellipse|polygon\",\"sides\":3..8,\"seconds\":5} | graphics.newText {\"text\":\"...\"}",
+          "- kalantra.captions.translate {\"lang\":\"es|fr|de|hi|ja|pt|ko\"} | captions.add {\"text\":\"...\"} | kalantra.qc.run {} | kalantra.export.buildVersions {} | kalantra.snapshot.create {\"label\":\"...\"}",
+          "- image_gen kind: cmd=\"generate\" {\"prompt\":\"...\",\"aspect\":\"16:9|9:16|1:1\"} (real Gemini/DALL-E image imported to timeline)",
+          "- video_gen kind: cmd=\"generate\" {\"prompt\":\"...\",\"duration\":5,\"aspect\":\"16:9\"} (real Gemini Veo/Motion video imported to timeline)",
+          "- music_gen kind: cmd=\"generate\" {\"prompt\":\"...\",\"duration\":8} (real WAV music track imported to timeline)",
+          "- speech_gen kind: cmd=\"generate\" {\"prompt\":\"...\"} (real TTS WAV voiceover imported to timeline)",
+          "- control kind: cmd=\"ui.playback\" {\"action\":\"play|stop|toggle\"}",
+          "- menu kind: cmd=\"view.zoomIn|view.zoomOut|view.zoomToSequence|file.import|file.newProject\""
+        ].join("\n");
+      }
+
+      async function planWithGemini(prompt, context) {
+        if (!hasGemini()) return { noKey: true };
+        try {
+          const contents = [];
+          for (const m of chatHistory.slice(-8)) {
+            contents.push({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] });
+          }
+          contents.push({ role: "user", parts: [{ text: prompt }] });
+          const resp = await geminiFetch("POST", "/v1beta/models/gemini-2.5-flash:generateContent", {
+            systemInstruction: { parts: [{ text: buildSystemPrompt(context) }] },
+            contents,
+            generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+          });
+          if (!resp) return { noKey: true };
+          if (!resp.ok) {
+            const errTxt = await resp.text().catch(() => "");
+            return { error: "Gemini HTTP " + resp.status + (errTxt ? ": " + errTxt.slice(0, 120) : "") };
+          }
+          const data = await resp.json();
+          const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+          if (!text) return { error: "Empty response from Gemini" };
+          const cleaned = text.trim().replace(/^```json\s*/i, "").replace(/^```/, "").replace(/```$/, "").trim();
+          return JSON.parse(cleaned);
+        } catch (err) {
+          return { error: String(err) };
+        }
+      }
+
+      async function planWithOpenAI(prompt, context) {
+        if (!hasOpenAI()) return { noKey: true };
+        try {
+          const msgs = [{ role: "system", content: buildSystemPrompt(context) }, ...chatHistory.slice(-8), { role: "user", content: prompt }];
+          const resp = await apiFetch("/v1/chat/completions", {
+            model: "gpt-4o-mini",
+            response_format: { type: "json_object" },
+            temperature: 0.25,
+            messages: msgs
+          });
+          if (!resp) return { noKey: true };
+          if (!resp.ok) {
+            const errTxt = await resp.text().catch(() => "");
+            return { error: "OpenAI HTTP " + resp.status + (errTxt ? ": " + errTxt.slice(0, 120) : "") };
+          }
+          const data = await resp.json();
+          const content = data?.choices?.[0]?.message?.content;
+          return content ? JSON.parse(content) : { error: "Empty response from OpenAI" };
+        } catch (err) {
+          return { error: String(err) };
+        }
+      }
+
+      async function planWithAI(prompt) {
+        if (!hasGemini() && !hasOpenAI()) return { noKey: true };
+        let context = {};
+        try { context = await window.filmcraft.execute("kalantra.tantra.context", {}); } catch {}
+        let plan = null;
+        if (hasGemini()) {
+          plan = await planWithGemini(prompt, context);
+          if (plan && !plan.error && !plan.noKey) return plan;
+        }
+        if (hasOpenAI()) {
+          const oPlan = await planWithOpenAI(prompt, context);
+          if (oPlan && !oPlan.error && !oPlan.noKey) return oPlan;
+          return plan && plan.error ? plan : oPlan;
+        }
+        return plan || { noKey: true };
+      }
+
+      async function handlePrompt(transcript, speakOut) {
+        const clean = (transcript || "").trim();
+        if (!clean || !window.filmcraft) return;
+        localStorage.removeItem("kalantra_interim_transcript");
+
+        const aiPlan = await planWithAI(clean);
+        if (aiPlan && !aiPlan.noKey && !aiPlan.error && typeof aiPlan.reply === "string") {
+          const steps = Array.isArray(aiPlan.steps) ? aiPlan.steps : [];
+          const ran = [];
+          const errs = [];
+          for (const st of steps) {
+            if (!st || !st.cmd) continue;
+            try {
+              if (st.kind === "menu") {
+                await window.filmcraft.request("ui.menu.invoke", { id: st.cmd, params: st.params || {} });
+                ran.push(st.cmd);
+              } else if (st.kind === "control") {
+                await window.filmcraft.request(st.cmd, st.params || {});
+                ran.push(st.cmd);
+              } else if (st.kind === "image_gen" || st.kind === "video_gen" || st.kind === "music_gen" || st.kind === "speech_gen") {
+                const mod = st.kind === "video_gen" ? "Video" : st.kind === "music_gen" ? "Music" : st.kind === "speech_gen" ? "Voiceover" : "Image";
+                const gPrompt = st.params?.prompt || clean;
+                const gRes = await generateRealMediaAndImport(mod, "Generate", gPrompt, st.params?.aspect || "16:9", st.params?.duration || 6, true);
+                if (gRes?.apiError) errs.push(gRes.apiError);
+                try {
+                  await window.filmcraft.execute("kalantra.gen.generate", { modality: mod, prompt: gPrompt, provider: gRes?.source || "Gemini", existingItem: gRes?.itemId ?? undefined, insert: false });
+                } catch {}
+                ran.push(st.kind);
+              } else {
+                await window.filmcraft.execute(st.cmd, st.params || {});
+                ran.push(st.cmd);
+              }
+            } catch (err) {
+              errs.push(st.cmd + ": " + String(err));
+            }
+          }
+          const reply = aiPlan.reply.trim() || (ran.length ? ("Done: " + ran.join(", ")) : "How can I help with your edit?");
+          chatHistory.push({ role: "user", content: clean }, { role: "assistant", content: reply });
+          if (chatHistory.length > 16) chatHistory.splice(0, chatHistory.length - 16);
+          try {
+            await window.filmcraft.execute("kalantra.tantra.chatRecord", {
+              prompt: clean,
+              reply: errs.length ? (reply + " (Note: " + errs.join("; ") + ")") : reply,
+              intent: aiPlan.intent || (ran.length ? "Tantra AI Edit" : "Tantra Assistant"),
+              commands: ran,
+              verified: errs.length === 0
+            });
+          } catch {}
+          if (speakOut || callMode) await speak(reply);
+          return;
+        }
+
+        // Fallback to upgraded local deterministic Kalantra engine (answers questions nicely + executes real edits)
+        try {
+          const res = await window.filmcraft.execute("kalantra.tantra.execute", { prompt: clean, mode: "Autopilot", dryRun: false });
+          let reply = (res && (res.reply || res.summary)) || "Completed your editing action.";
+          if (aiPlan && aiPlan.error) {
+            reply += " (Offline fallback: " + aiPlan.error + ")";
+          }
+          if (speakOut || callMode) await speak(reply);
+        } catch (err) {
+          const msg = "Could not apply edit: " + String(err);
+          try { await window.filmcraft.execute("kalantra.tantra.chatRecord", { prompt: clean, reply: msg, intent: "Error", verified: false }); } catch {}
+          if (speakOut || callMode) await speak(msg);
+        }
+      }
+
+      async function transcribeAudioBlob(blob) {
+        try {
+          const fd = new FormData();
+          fd.append("file", blob, "voice.webm");
+          fd.append("model", "whisper-1");
+          const resp = await apiFetch("/v1/audio/transcriptions", fd, true);
+          if (!resp || !resp.ok) return null;
+          const json = await resp.json();
+          return (json && json.text) ? json.text.trim() : null;
+        } catch {
+          return null;
+        }
+      }
+
+      async function startMicCapture(isCall) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          audioChunks = [];
+          mediaRecorder = new MediaRecorder(stream);
+          mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) audioChunks.push(e.data); };
+          mediaRecorder.onstop = async () => {
+            stream.getTracks().forEach(t => t.stop());
+            if (audioChunks.length > 0 && hasOpenAI()) {
+              const blob = new Blob(audioChunks, { type: "audio/webm" });
+              const txt = await transcribeAudioBlob(blob);
+              if (txt) await handlePrompt(txt, true);
+            }
+          };
+          mediaRecorder.start();
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      function startVoice(isCall) {
+        callMode = !!isCall;
+        localStorage.setItem("kalantra_jarvis_call", callMode ? "1" : "0");
+        localStorage.setItem("kalantra_voice_active", "1");
+
+        if (SR) {
+          try {
+            if (rec) { try { rec.stop(); } catch {} }
+            rec = new SR();
+            rec.lang = "en-US";
+            rec.interimResults = true;
+            rec.continuous = callMode;
+            rec.onresult = (ev) => {
+              let text = "";
+              let isFinal = false;
+              for (let i = ev.resultIndex; i < ev.results.length; i++) {
+                text += ev.results[i][0].transcript;
+                if (ev.results[i].isFinal) isFinal = true;
+              }
+              const clean = text.trim();
+              if (!clean) return;
+              if (!isFinal) {
+                localStorage.setItem("kalantra_interim_transcript", clean);
+              } else {
+                localStorage.removeItem("kalantra_interim_transcript");
+                handlePrompt(clean, true);
+                if (!callMode) stopVoice();
+              }
+            };
+            rec.onend = () => {
+              if (callMode) {
+                try { rec.start(); } catch {}
+              } else {
+                localStorage.setItem("kalantra_voice_active", "0");
+              }
+            };
+            rec.onerror = () => {};
+            rec.start();
+            if (callMode) speak("Tantra online. What would you like me to edit?");
+            return true;
+          } catch {}
+        }
+        startMicCapture(isCall);
+        if (callMode) speak("Tantra online. What would you like me to edit?");
+        return true;
+      }
+
+      function stopVoice() {
+        callMode = false;
+        localStorage.setItem("kalantra_jarvis_call", "0");
+        localStorage.setItem("kalantra_voice_active", "0");
+        localStorage.removeItem("kalantra_interim_transcript");
+        if (rec) { try { rec.stop(); } catch {} rec = null; }
+        if (mediaRecorder && mediaRecorder.state !== "inactive") { try { mediaRecorder.stop(); } catch {} }
+      }
+
+      window.kalantraAI = {
+        setKey: (k) => { try { localStorage.setItem(KEY_STORE, String(k || "").trim()); } catch {} },
+        setGeminiKey: (k) => { try { localStorage.setItem(GEMINI_KEY_STORE, String(k || "").trim()); } catch {} },
+        hasKey: () => hasGemini() || hasOpenAI(),
+        startDictation: () => startVoice(false),
+        startCall: () => startVoice(true),
+        stop: () => stopVoice(),
+        executePrompt: (p, voiceReply) => handlePrompt(p, !!voiceReply),
+        generateRealImage: (p) => generateRealImageAndImport(p),
+        generateRealMedia: (mod, op, p, aspect, dur, ins) => generateRealMediaAndImport(mod, op, p, aspect, dur, ins)
+      };
+
+      async function handleGenMediaRequest(payload) {
+        const parts = payload.split("|");
+        const mod = parts[0] || "Image";
+        const op = parts[1] || "Generate";
+        const aspect = parts[2] || "16:9";
+        const dur = Number(parts[3] || "6") || 6;
+        const insert = parts[4] !== "0";
+        const gPrompt = parts.slice(5).join("|") || "Kalantra generated media";
+        const gRes = await generateRealMediaAndImport(mod, op, gPrompt, aspect, dur, insert);
+        try {
+          await window.filmcraft?.execute("kalantra.gen.generate", {
+            modality: mod,
+            operation: op,
+            prompt: gPrompt,
+            provider: gRes?.source || "Gemini",
+            aspect,
+            duration: dur,
+            existingItem: gRes?.itemId ?? undefined,
+            insert: false
+          });
+        } catch {}
+      }
+
+      setInterval(() => {
+        try {
+          const req = localStorage.getItem("kalantra_voice_req");
+          if (!req) return;
+          localStorage.removeItem("kalantra_voice_req");
+          if (req === "mic") startVoice(false);
+          else if (req === "call") startVoice(true);
+          else if (req === "stop") stopVoice();
+          else if (req.startsWith("prompt:")) handlePrompt(req.slice(7), callMode);
+          else if (req.startsWith("speakprompt:")) handlePrompt(req.slice(12), true);
+          else if (req.startsWith("genimage:")) generateRealImageAndImport(req.slice(9));
+          else if (req.startsWith("genmedia:")) handleGenMediaRequest(req.slice(9));
+        } catch {}
+      }, 100);
+    })();
+  </script>
+  <script type="module">
+    const build = "__FC_BUILD__";
+    const v = build.startsWith("__") ? "" : "?v=" + build;
+    const t0 = performance.now();
+    const params = new URLSearchParams(location.search);
+    try {
+      const { default: init, start } = await import("./filmcraft_web.js" + v);
+      await init({ module_or_path: new URL("filmcraft_web_bg.wasm" + v, location.href) });
+      window.filmcraftLoad.wasmMs = performance.now() - t0;
+      await start("filmcraft_canvas");
+      window.filmcraftLoad.readyMs = performance.now() - t0;
+    } catch (e) {
+      const text = String(e && e.stack || e);
+      window.filmcraftLoad.error = String(e);
+      if (!params.has("webgl") && !params.has("cpu") && /wgpu|webgpu|requestDevice|requestAdapter|GPUDevice|surface/i.test(text)) {
+        params.set("webgl", "");
+        location.replace(location.pathname + "?" + params.toString().replace(/=(&|$)/g, "$1") + location.hash);
+      } else {
+        const s = document.getElementById("status");
+        if (s) { s.className = "err"; s.textContent = "Kalantra failed to start:\n" + text; }
+      }
+    }
+  </script>
+</body>
+</html>
